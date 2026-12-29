@@ -61,7 +61,22 @@ jobs:
           cd out
           sha256sum --check SHA256SUMS.txt
           test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
-          gh release create tools-v1.0.0 Strata-Release-Builder.exe SHA256SUMS.txt --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title 'Strata Windows release builder 1.0.0' --notes 'Development utility for an existing Strata project and Unreal Engine 5.9. Builds in an isolated folder, enables material rendering during import and prepares a local Windows candidate. Requires the Windows C++ toolchain. No upload, no game files and no saved data are included. Unsigned Windows development tool. Select Check launcher for a limited local compatibility report.'
+          gh release create tools-v1.0.0 Strata-Release-Builder.exe SHA256SUMS.txt --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title 'Strata Windows release builder 1.0.0' --notes 'Development utility for an existing Strata project and Unreal Engine 5.9. Builds in an isolated folder, enables material rendering during import and prepares a local Windows candidate. Requires the Windows C++ toolchain. No upload, no game files and no saved data are included. Unsigned Windows development tool. Select Check launcher for a limited local compatibility report.'
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="tools-v1.0.0" and .draft and .prerelease) | .id')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/draft.json"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, hashlib, json
+          draft=json.loads((Path(os.environ["RUNNER_TEMP"])/"draft.json").read_bytes())
+          assert draft["draft"] and draft["prerelease"] and draft["target_commitish"]==os.environ["GITHUB_SHA"]
+          assert len(draft["assets"])==2 and {a["name"] for a in draft["assets"]}=={"Strata-Release-Builder.exe","SHA256SUMS.txt"}
+          for a in draft["assets"]:
+              data=Path(a["name"]).read_bytes()
+              assert a["state"]=="uploaded" and a["size"]==len(data) and a["digest"]=="sha256:"+hashlib.sha256(data).hexdigest()
+          print("The draft contains only the two tested tool assets.")
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" -X PATCH -F draft=false -F prerelease=true -f make_latest=false --jq '.html_url'
   anonymous:
     needs: publish-tool
     runs-on: windows-2025

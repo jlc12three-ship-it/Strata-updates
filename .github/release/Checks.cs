@@ -26,7 +26,14 @@ class Verify {
         foreach(string ext in new[]{"pak","utoc","ucas"})Write(Path.Combine(path,"Strata/Content/Paks/Game."+ext),"test");
         Write(Path.Combine(path,"Manifest_UFSFiles_Win64.txt"),"not for release");
     }
-    [STAThread] static int Main(){
+    [STAThread] static int Main(string[] args){
+        if(args.Length>0){
+            string asset=Environment.GetEnvironmentVariable("STRATA_ASSET_FILE");
+            if(!args.Contains("-run=pythonscript")||!args.Contains("-AllowCommandletRendering")||
+                args.Any(a=>a.ToLowerInvariant().Contains("nullrhi"))||!File.Exists(asset)||
+                Directory.GetCurrentDirectory()!=Path.GetDirectoryName(args[0]))return 19;
+            File.WriteAllText(asset,"imported");return 0;
+        }
         if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")return 1;
         Application.EnableVisualStyles();
         using(var ui=new Window()){
@@ -80,6 +87,18 @@ class Verify {
                 Check(count==fail&&!Directory.Exists(Path.Combine(p.Job,"Candidate")),"No incomplete build advertised");
             }
         }
+        string batchdir=Path.Combine(engine,@"Engine\Build\BatchFiles");
+        Write(Path.Combine(batchdir,"Build.bat"),"@echo off\r\nif not \"%~1\"==\"StrataEditor\" exit /b 41\r\nexit /b 0\r\n");
+        Write(Path.Combine(batchdir,"RunUAT.bat"),"@echo off\r\nif not \"%~1\"==\"BuildCookRun\" exit /b 42\r\nif not exist \"Tools\\BuildAssets.py\" exit /b 43\r\nexit /b 17\r\n");
+        string bin=Path.Combine(engine,@"Engine\Binaries\Win64");
+        File.Copy(typeof(Verify).Assembly.Location,Path.Combine(bin,"UnrealEditor-Cmd.exe"),true);
+        File.Copy(typeof(Prep).Assembly.Location,Path.Combine(bin,"Strata-Release-Builder.exe"),true);
+        var real=new Prep{Project=project,Engine=engine};
+        bool propagated=false;
+        try{real.Build(Path.Combine(root,"Batch tests"));}catch(InvalidDataException e){propagated=e.Message.Contains("code 17.");}
+        Check(propagated&&File.ReadAllText(Path.Combine(real.Job,@"Strata\Tools\BuildAssets.py"))=="imported",
+              "Real Windows child processes and batch quoting in paths with spaces, simulated editor and UAT failure");
+        Check(!Directory.Exists(Path.Combine(real.Job,"Candidate")),"A failed external cooker cannot produce an upload");
         Directory.Delete(root,true);
         Console.WriteLine(total+" release helper checks. Unreal and game execution simulated.");
         return 0;

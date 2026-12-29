@@ -60,7 +60,8 @@ public sealed class Prep {
             CopyDir(child,Path.Combine(target,child.Name),false);
         }
         foreach(var file in dir.GetFiles()){
-            if(top&&!file.Name.Equals("Strata.uproject",StringComparison.OrdinalIgnoreCase))continue;
+            if(top&&!file.Name.Equals("Strata.uproject",StringComparison.OrdinalIgnoreCase)&&
+                !Regex.IsMatch(file.Name,@"(?i)\.(?:fbx|wav|ogg|png|jpg|jpeg|tga|glb|obj)$"))continue;
             if(Regex.IsMatch(file.Name,@"(?i)\.(?:pfx|pem|key|p12|log|pyc|dmp|pdb)$|^\.env(?:\.|$)"))continue;
             Plain(file.FullName);file.CopyTo(Path.Combine(target,file.Name));
         }
@@ -163,7 +164,8 @@ public sealed class Prep {
         Require(SafePath(Project)&&SafePath(Engine)&&SafePath(baseDir),"Choose local folders with no command expansion characters.");
         Project=Path.GetFullPath(Project).TrimEnd('\\');Engine=Path.GetFullPath(Engine).TrimEnd('\\');
         PlainParents(Project);PlainParents(Engine);PlainParents(baseDir);
-        Require(!Path.GetFullPath(baseDir).StartsWith(Project+"\\",StringComparison.OrdinalIgnoreCase),"Choose a separate release directory.");
+        Require(!Path.GetFullPath(baseDir).StartsWith(Project+"\\",StringComparison.OrdinalIgnoreCase)&&
+            !string.Equals(Path.GetFullPath(baseDir).TrimEnd('\\'),Project,StringComparison.OrdinalIgnoreCase),"Choose a separate release directory.");
         Require(ValidEngine(Engine),"Choose the Unreal installation containing the Engine folder.");
         foreach(var path in new[]{"Strata.uproject",@"Tools\BuildAssets.py",@"Source\Strata.Target.cs"})
             Require(File.Exists(Path.Combine(Project,path)),path+" is missing. Choose the installed project folder.");
@@ -174,6 +176,8 @@ public sealed class Prep {
         Note("Preparing an isolated copy of the project");
         string copy=Path.Combine(Job,"Strata"),staging=Path.Combine(Job,"Archive");
         CopyDir(new DirectoryInfo(Project),copy,true);
+        foreach(var required in new[]{"Strata.uproject",@"Tools\BuildAssets.py",@"Source\Strata.Target.cs"})
+            Require(File.Exists(Path.Combine(copy,required)),"The working copy is incomplete.");
         string project=Quote(Path.Combine(copy,"Strata.uproject"));
         Step("Building the Windows editor target",@"Engine\Build\BatchFiles\Build.bat",
             "StrataEditor Win64 Development -Project="+project+" -WaitMutex -NoHotReloadFromIDE");
@@ -303,9 +307,18 @@ public sealed class Window:Form {
         }
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    [STAThread] public static void Main(){
+    [STAThread] public static int Main(string[] args){
+        if(args.Length!=0){
+            if(args.Length!=1||args[0]!="--prepare-candidate")return 2;
+            var job=new Prep{Project=Path.Combine(Prep.Local,@"Oddworks\Strata"),Engine=Prep.FindEngine()};
+            try{job.Build(Prep.Base);return 0;}
+            catch(Exception ex){
+                if(job.Job!=null)try{File.AppendAllText(Path.Combine(job.Job,"build.log"),ex.Message+Environment.NewLine);}catch(IOException){}
+                return 1;
+            }
+        }
         SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new Window());
+        Application.Run(new Window());return 0;
     }
 }
 }
