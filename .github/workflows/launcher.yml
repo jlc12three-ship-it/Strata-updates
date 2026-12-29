@@ -1,0 +1,152 @@
+name: Strata compiled Windows launcher
+on:
+  push:
+    branches: [main, 'qa/launcher-*']
+    paths: ['.github/launcher/**', '.github/workflows/launcher.yml']
+permissions:
+  contents: read
+concurrency:
+  group: strata-launcher-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    if: github.repository == 'jlc12three-ship-it/Strata-updates'
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile the launcher and disposable Windows process fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $compiler=& $vswhere -latest -products * -find 'MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1
+          $framework=Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'
+          $refs=@('mscorlib','System','System.Core','System.Drawing','System.Windows.Forms','System.Net.Http','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem','System.Security') | ForEach-Object {"/r:$framework\$_.dll"}
+          New-Item -ItemType Directory out,checks | Out-Null
+          function Compile([string[]]$opts){
+              & $compiler /nologo /noconfig /nostdlib /optimize+ /deterministic /platform:x64 /langversion:9 @refs @opts
+              if($LASTEXITCODE -ne 0){throw 'Compilation failed'}
+          }
+          Compile @('/target:winexe','/out:out\Strata Launcher.exe','.github\launcher\Client.cs')
+          Compile @('/target:exe','/out:checks\Checks.exe','/main:StrataUpdate.Checks','.github\launcher\Client.cs','.github\launcher\Checks.cs')
+          Compile @('/target:winexe','/out:checks\Fixture.exe','.github\launcher\Fixture.cs')
+          Compile @('/target:winexe','/define:FAIL','/out:checks\BadFixture.exe','.github\launcher\Fixture.cs')
+          & .\checks\Checks.exe | Tee-Object -FilePath out\Launcher-Checks.txt
+          if($LASTEXITCODE -ne 0){throw 'Launcher checks failed'}
+      - name: Build one Windows Setup.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $compiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if(!(Test-Path $compiler)){$compiler=(Get-Command iscc.exe -ErrorAction Stop).Source}
+          & $compiler .github\launcher\Setup.iss
+          if($LASTEXITCODE -ne 0){throw 'Windows installer build failed'}
+      - name: Install, launch the real client, verify empty feed, uninstall and confirm data preservation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $data=Join-Path $env:LOCALAPPDATA 'Oddworks\Strata-Windows'
+          $legacy=Join-Path $env:LOCALAPPDATA 'Oddworks\Strata'
+          if((Test-Path $data) -or (Test-Path $legacy)){throw 'Expected clean disposable Windows profile'}
+          New-Item -ItemType Directory $legacy | Out-Null
+          Set-Content -LiteralPath (Join-Path $legacy 'Keep.sav') -Value 'legacy-data'
+          $install=Join-Path $env:LOCALAPPDATA 'Custom Strata QA'
+          $p=Start-Process -FilePath out\Strata-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`"" -Wait -PassThru
+          if($p.ExitCode -ne 0 -or !(Test-Path "$install\Strata Launcher.exe")){throw 'Setup failed'}
+          $app=Start-Process "$install\Strata Launcher.exe" -PassThru
+          $clock=[Diagnostics.Stopwatch]::StartNew()
+          $log=Join-Path $data 'Logs\launcher.log'
+          while($clock.Elapsed.TotalSeconds -lt 60){
+            if($app.HasExited){throw 'Launcher exited before startup'}
+            if((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'first compiled Windows release has not been published' -Quiet)){break}
+            Start-Sleep -Milliseconds 300
+          }
+          if(!(Test-Path $log) -or !(Select-String -LiteralPath $log -SimpleMatch 'first compiled Windows release has not been published' -Quiet)){throw 'No live empty-feed status'}
+          $app.Refresh()
+          if(!$app.CloseMainWindow() -or !$app.WaitForExit(10000)){throw 'Launcher failed to exit'}
+          Set-Content -LiteralPath (Join-Path $data 'Keep.txt') -Value 'managed-data'
+          $u=Start-Process "$install\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if($u.ExitCode -ne 0 -or (Test-Path "$install\Strata Launcher.exe") -or !(Test-Path "$data\Keep.txt") -or !(Test-Path "$legacy\Keep.sav")){throw 'Uninstall or preservation failed'}
+          Add-Content out\Launcher-Checks.txt 'PASS Clean installer, custom destination, live anonymous check and graphical launch, uninstall and both data locations preserved.'
+          Remove-Item 'out\Strata Launcher.exe'
+          Set-Location out
+          $lines=Get-ChildItem -File | Sort-Object Name | ForEach-Object {((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()+'  '+$_.Name)}
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: strata-launcher-candidate
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+  candidate:
+    needs: windows
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish launcher candidate ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: strata-launcher-candidate
+          path: out
+      - name: Publish the tested candidate separately from game releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum -c SHA256SUMS.txt
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+          gh release create launcher-tools-v1.0.0 Strata-Setup.exe Launcher-Checks.txt SHA256SUMS.txt --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --title 'Strata compiled launcher candidate 1.0.0' --notes 'Windows launcher and installer candidate. Checks the public stable game feed on launch, validates hashes, stages updates, keeps the previous version, and offers offline play, repair and rollback. The actual Unreal game has not been published. Do not use to replace the existing development installation. Unsigned development setup.'
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="launcher-tools-v1.0.0" and .draft and .prerelease) | .id')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/draft.json"
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, hashlib
+          draft=json.loads((Path(os.environ["RUNNER_TEMP"])/"draft.json").read_bytes())
+          assert draft["draft"] and draft["prerelease"] and draft["target_commitish"]==os.environ["GITHUB_SHA"]
+          assert len(draft["assets"])==3 and {a["name"] for a in draft["assets"]}=={"Strata-Setup.exe","Launcher-Checks.txt","SHA256SUMS.txt"}
+          for a in draft["assets"]:
+              data=Path(a["name"]).read_bytes()
+              assert a["state"]=="uploaded" and a["size"]==len(data) and a["digest"]=="sha256:"+hashlib.sha256(data).hexdigest()
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" -X PATCH -F draft=false -F prerelease=true -f make_latest=false --jq '.html_url'
+  anonymous:
+    needs: candidate
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify download and confirm the candidate does not replace the game feed
+        shell: python
+        run: |
+          import urllib.request, urllib.error, hashlib, json, time
+          base='https://api.github.com/repos/jlc12three-ship-it/Strata-updates/releases/'
+          def read(url, maximum):
+              for i in range(6):
+                  try:
+                      with urllib.request.urlopen(url, timeout=30) as r:
+                          data=r.read(maximum+1)
+                          assert len(data)<=maximum
+                          return data
+                  except urllib.error.HTTPError as e:
+                      if e.code not in (404,502,503) or i==5: raise
+                      time.sleep(4)
+          release=json.loads(read(base+'tags/launcher-tools-v1.0.0',1048576))
+          assert release['prerelease'] and not release['draft']
+          assets={a['name']:a for a in release['assets']}
+          assert set(assets)=={'Strata-Setup.exe','Launcher-Checks.txt','SHA256SUMS.txt'}
+          for a in assets.values():
+              payload=read(a['browser_download_url'],16*1024*1024)
+              assert len(payload)==a['size'] and a['digest']=='sha256:'+hashlib.sha256(payload).hexdigest()
+          try:
+              with urllib.request.urlopen(base+'latest',timeout=30) as r:
+                  assert json.load(r)['tag_name']!='launcher-tools-v1.0.0'
+          except urllib.error.HTTPError as e:
+              if e.code!=404: raise
+          print('Verified the anonymous Windows installer download. Candidate is excluded from the stable game channel.')
