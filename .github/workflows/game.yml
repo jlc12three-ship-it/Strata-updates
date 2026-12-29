@@ -1,0 +1,74 @@
+name: Strata Windows game channel
+on:
+  push:
+    branches: [main, 'qa/prepare-*']
+    paths:
+      - '.github/channel/**'
+      - '.github/workflows/game.yml'
+  repository_dispatch:
+    types: [strata-tested-windows]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tested game version tag
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the approved Windows Shipping package
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: strata-game-releases
+  cancel-in-progress: false
+jobs:
+  canary:
+    if: github.repository == 'jlc12three-ship-it/Strata-updates'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check Windows package rejection and automatic discovery
+        run: python .github/channel/gate.py test
+      - name: Read the real public channel without GitHub credentials
+        run: python .github/channel/gate.py public
+      - name: Determine whether this runner can produce the first game build
+        shell: pwsh
+        run: |
+          $project = Test-Path "$env:LOCALAPPDATA\Oddworks\Strata\Strata.uproject"
+          $engine = (Test-Path "$env:ProgramFiles\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor-Cmd.exe") -or (Test-Path "$HOME\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor-Cmd.exe")
+          Write-Host "Strata installed project available = $project"
+          Write-Host "Unreal Engine 5.9 in standard locations = $engine"
+  promote:
+    needs: canary
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the tested archive, add the manifest and publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.client_payload.tag }}
+          HASH: ${{ inputs.sha256 || github.event.client_payload.sha256 }}
+        run: python3 .github/channel/gate.py promote "$TAG" "$HASH"
+  receipt:
+    needs: promote
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify anonymous discovery, manifest and Windows archive
+        env:
+          TAG: ${{ inputs.tag || github.event.client_payload.tag }}
+          HASH: ${{ inputs.sha256 || github.event.client_payload.sha256 }}
+        run: python .github/channel/gate.py public "$env:TAG" "$env:HASH"
