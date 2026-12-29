@@ -1,0 +1,99 @@
+name: Windows release preparation
+on:
+  push:
+    branches: [main, 'qa/prepare-*']
+    paths: ['.github/release/**', '.github/workflows/prepare.yml']
+permissions:
+  contents: read
+concurrency:
+  group: release-tool-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    if: github.repository == 'jlc12three-ship-it/Strata-updates'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile the graphical packaging tool and run its Windows checks
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $refs = @('/r:System.Drawing.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Windows.Forms.dll')
+          New-Item -ItemType Directory out | Out-Null
+          & $compiler /nologo /optimize+ /target:winexe /platform:x64 /out:out\Strata-Release-Builder.exe @refs .github\release\Prepare.cs
+          if ($LASTEXITCODE) { throw 'Tool compilation failed' }
+          & $compiler /nologo /target:exe /platform:x64 /out:out\Verify.exe /r:out\Strata-Release-Builder.exe @refs .github\release\Checks.cs
+          if ($LASTEXITCODE) { throw 'Test compilation failed' }
+          & .\out\Verify.exe
+          if ($LASTEXITCODE) { throw 'Windows checks failed' }
+          Remove-Item out\Verify.exe
+          Set-Location out
+          $digest=(Get-FileHash Strata-Release-Builder.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  Strata-Release-Builder.exe" | Set-Content -Encoding ascii SHA256SUMS.txt
+          Write-Host "Tested executable SHA-256 $digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-builder
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+  publish-tool:
+    needs: windows
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish release tool ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-builder
+          path: out
+      - name: Publish the tested tool separately from the game
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum --check SHA256SUMS.txt
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+          gh release create tools-v1.0.0 Strata-Release-Builder.exe SHA256SUMS.txt --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title 'Strata Windows release builder 1.0.0' --notes 'Development utility for an existing Strata project and Unreal Engine 5.9. Builds in an isolated folder, enables material rendering during import and prepares a local Windows candidate. Requires the Windows C++ toolchain. No upload, no game files and no saved data are included. Unsigned Windows development tool. Select Check launcher for a limited local compatibility report.'
+  anonymous:
+    needs: publish-tool
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify the anonymous download and channel isolation
+        shell: python
+        run: |
+          import hashlib, json, time, urllib.request, urllib.error
+          base='https://api.github.com/repos/jlc12three-ship-it/Strata-updates/releases/'
+          def get(url):
+              for retry in range(6):
+                  try:
+                      with urllib.request.urlopen(url,timeout=25) as r:
+                          return r.read(1048576)
+                  except urllib.error.HTTPError as e:
+                      if e.code not in [404,502,503] or retry==5: raise
+                      time.sleep(3)
+          release=json.loads(get(base+'tags/tools-v1.0.0'))
+          assert release['prerelease'] and not release['draft']
+          assets={f['name']:f for f in release['assets']}
+          assert set(assets)=={'Strata-Release-Builder.exe','SHA256SUMS.txt'}
+          name='Strata-Release-Builder.exe'
+          item=assets[name]
+          payload=get(item['browser_download_url'])
+          actual=hashlib.sha256(payload).hexdigest()
+          assert payload[:2]==b'MZ' and len(payload)==item['size'] and item['digest']=='sha256:'+actual
+          assert get(assets['SHA256SUMS.txt']['browser_download_url']).decode().split()==[actual,name]
+          try:
+              with urllib.request.urlopen(base+'latest',timeout=20) as resp:
+                  assert json.load(resp)['tag_name']!='tools-v1.0.0'
+          except urllib.error.HTTPError as ex:
+              if ex.code!=404: raise
+          print('Verified anonymous receipt of tested utility. Excluded from latest game release.',actual)
