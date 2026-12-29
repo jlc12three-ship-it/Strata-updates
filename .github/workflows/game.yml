@@ -35,6 +35,8 @@ jobs:
         run: python .github/channel/gate.py test
       - name: Read the real public channel without GitHub credentials
         run: python .github/channel/gate.py public
+      - name: Verify the tested launcher installer for the first game release
+        run: python .github/channel/gate.py launcher
       - name: Determine whether this runner can produce the first game build
         shell: pwsh
         run: |

@@ -20,6 +20,9 @@ NAME = "Strata-Windows-x64.zip"
 MANIFEST = "latest.json"
 PLAYER = "Strata/Binaries/Win64/Strata-Win64-Shipping.exe"
 SUMS = "SHA256SUMS.txt"
+SETUP = "Strata-Setup.exe"
+LAUNCHER = "launcher-tools-v1.0.0"
+LAUNCHER_DIGEST = "61fe13ff335d5f5e68bb0a335cb527c141211c964cc9561f864fca5ac665e5f4"
 MAX = 2_000_000_000
 MAX_UNPACKED = 8_000_000_000
 VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
@@ -126,7 +129,7 @@ def discover(row, installed=None):
     latest = version(tag)
     if installed is not None and latest <= version("v"+installed):
         return None
-    files = assets(row, tag, {NAME, MANIFEST, SUMS})
+    files = assets(row, tag, {NAME, MANIFEST, SUMS, SETUP})
     return build_manifest(tag, files[NAME]["size"], files[NAME]["digest"][7:])
 
 
@@ -161,6 +164,26 @@ def get_public(url, limit, target=None, missing=False):
             time.sleep(4)
 
 
+def launcher_asset():
+    row=json.loads(get_public(API+"/releases/tags/"+LAUNCHER,1048576))
+    require(row["tag_name"]==LAUNCHER and row["draft"] is False and row["prerelease"] is True, "Expected the tested launcher candidate")
+    setup,=[a for a in row["assets"] if a["name"]==SETUP]
+    require(setup["state"]=="uploaded" and type(setup["size"]) is int and 4096<setup["size"]<16000000
+            and setup.get("digest")=="sha256:"+LAUNCHER_DIGEST
+            and setup["browser_download_url"]==WEB+LAUNCHER+"/"+SETUP,"Invalid launcher asset")
+    return setup
+
+
+def stage_launcher(destination):
+    setup=launcher_asset()
+    get_public(setup["browser_download_url"],setup["size"],destination)
+    require(destination.stat().st_size==setup["size"] and sha(destination)==setup["digest"][7:], "The published launcher changed")
+    with destination.open("rb") as f:
+        require(f.read(2)==b"MZ","Expected a Windows setup")
+    print("Verified the already-tested Windows Setup.exe",setup["digest"])
+    return setup
+
+
 def check_live(tag=None, expected=None):
     raw = get_public(API+"/releases/latest", 1048576, missing=not tag)
     if raw is None:
@@ -176,11 +199,15 @@ def check_live(tag=None, expected=None):
     data=get_public(base+MANIFEST,16384)
     require(read_manifest(json.loads(data),row["tag_name"])==info, "Manifest and GitHub disagree")
     sums=get_public(base+SUMS,4096).decode("ascii").splitlines()
-    require(sums==[info["sha256"]+"  "+NAME,hashlib.sha256(data).hexdigest()+"  "+MANIFEST],"Checksum list differs")
+    files=assets(row,row["tag_name"],{NAME, MANIFEST, SUMS, SETUP})
+    require(sums==[info["sha256"]+"  "+NAME,hashlib.sha256(data).hexdigest()+"  "+MANIFEST,
+                   files[SETUP]["digest"][7:]+"  "+SETUP],"Checksum list differs")
     if tag:
         source=get_public(base+NAME,info["bytes"],Path("receipt.zip"))
         require(source.stat().st_size==info["bytes"],"Incomplete download")
         inspect_package(source,expected)
+        setup=get_public(base+SETUP,files[SETUP]["size"],Path("receipt-setup.exe"))
+        require(setup.stat().st_size==files[SETUP]["size"] and sha(setup)==files[SETUP]["digest"][7:], "Setup receipt differs")
     print("Verified anonymous discovery",row["tag_name"])
 
 
@@ -206,7 +233,7 @@ def promote(tag, digest):
         return draft
     draft=guard()
     existing={a["name"] for a in draft["assets"]}
-    require(NAME in existing and existing <= {NAME,MANIFEST,SUMS},"Only reviewed runtime files may be promoted")
+    require(NAME in existing and existing <= {NAME,MANIFEST,SUMS,SETUP},"Only reviewed runtime files may be promoted")
     files=assets(draft, tag, existing)
     package=files[NAME]
     require(package["digest"]=="sha256:"+digest,"Release does not match the tested Windows build")
@@ -219,14 +246,15 @@ def promote(tag, digest):
     print("Verified",count,"runtime files against the approved digest")
     info=build_manifest(tag,package["size"],digest)
     Path(MANIFEST).write_bytes((json.dumps(info,indent=2)+"\n").encode())
-    Path(SUMS).write_bytes((digest+"  "+NAME+"\n"+sha(Path(MANIFEST))+"  "+MANIFEST+"\n").encode("ascii"))
-    for filename in (MANIFEST,SUMS):
+    setup=stage_launcher(Path(SETUP))
+    Path(SUMS).write_bytes((digest+"  "+NAME+"\n"+sha(Path(MANIFEST))+"  "+MANIFEST+"\n"+setup["digest"][7:]+"  "+SETUP+"\n").encode("ascii"))
+    for filename in (MANIFEST,SUMS,SETUP):
         if filename not in existing:
             subprocess.run(["gh","release","upload",tag,filename,"--repo",REPO],check=True)
     again=guard()
     require(again["id"]==draft["id"],"The draft was replaced")
-    complete=assets(again,tag,{NAME,MANIFEST,SUMS})
-    for file in (NAME,MANIFEST,SUMS):
+    complete=assets(again,tag,{NAME,MANIFEST,SUMS,SETUP})
+    for file in (NAME,MANIFEST,SUMS,SETUP):
         require(complete[file]["digest"]=="sha256:"+sha(Path(file)), "Uploaded file changed")
     published=gh("releases/"+str(draft["id"]),"-X","PATCH","-F","draft=false","-f","make_latest=true","-f","target_commitish="+head)
     require(discover(published)==info,"Published metadata differs")
@@ -263,7 +291,7 @@ def test():
         require(read_manifest(manifest,tag)==manifest,"Invalid fixture manifest")
         row={"tag_name":tag,"prerelease":False,"draft":False,"assets":[
             {"name":name,"state":"uploaded","size":source.stat().st_size,"digest":"sha256:"+digest,
-             "browser_download_url":WEB+tag+"/"+name} for name in (NAME,MANIFEST,SUMS)]}
+             "browser_download_url":WEB+tag+"/"+name} for name in (NAME,MANIFEST,SUMS,SETUP)]}
         require(discover(row,"0.2.9")==manifest,"Previous version cannot discover new build")
         require(discover(row,"0.2.10")==discover(row,"0.3.0")==discover(None)==None,"Downgrade or duplicate accepted")
         require(discover(dict(row,draft=True))==discover(dict(row,prerelease=True,tag_name="tools-v1.0.0"))==None,"Non-game release discovered")
@@ -287,12 +315,89 @@ def test():
         print("Fixtures removed without publishing a synthetic game.")
 
 
+
+def test_promotion():
+    from unittest.mock import patch
+    from tempfile import TemporaryDirectory
+    original=os.getcwd()
+    with TemporaryDirectory() as scratch:
+        try:
+            os.chdir(scratch)
+            # The fixture is never published and never executed.
+            image=bytearray(4096)
+            image[:2]=b"MZ"
+            struct.pack_into("<I",image,60,128)
+            image[128:134]=b"PE\0\0\x64\x86"
+            image[152:154]=b"\x0b\x02"
+            with zipfile.ZipFile("fixture.zip","w") as zip:
+                zip.writestr("Strata.exe",image)
+                zip.writestr(PLAYER,image)
+                for ext in (".pak",".ucas",".utoc"):
+                    zip.writestr("Strata/Content/Paks/fixture"+ext,b"fixture")
+            body=Path("fixture.zip").read_bytes()
+            good=hashlib.sha256(body).hexdigest()
+            tag="v0.2.10"
+            head="a"*40
+            setup_bytes=b"MZ"+bytes(4096)
+            def metadata(name, data):
+                return {"name":name,"state":"uploaded","id":len(data),"size":len(data),
+                        "digest":"sha256:"+hashlib.sha256(data).hexdigest(),"browser_download_url":WEB+tag+"/"+name}
+            draft={"id":17,"draft":True,"prerelease":False,"tag_name":tag,"target_commitish":"main",
+                   "assets":[metadata(NAME,body)]}
+            events=[]
+            def fake_gh(resource,*args,binary=False):
+                if resource=="git/ref/heads/main":
+                    return {"object":{"sha":head}}
+                if resource.startswith("releases?"):
+                    return json.dumps([[draft]]).encode()
+                if resource=="releases/17":
+                    require("-X" in args and "draft=false" in args,"Unexpected write")
+                    require({a["name"] for a in draft["assets"]}=={NAME,MANIFEST,SUMS,SETUP},"Publish before files")
+                    draft["draft"]=False
+                    events.append("publish")
+                    return draft
+                raise ValueError("Unexpected API in test")
+            def fake_cli(cmd,stdout=None,check=True):
+                require(cmd[0]=="gh" and check,"Unexpected process")
+                if cmd[1]=="api":
+                    stdout.write(body)
+                    events.append("download")
+                elif cmd[1:3]==["release","upload"]:
+                    name=cmd[4]
+                    draft["assets"].append(metadata(name,Path(name).read_bytes()))
+                    events.append(name)
+                else:
+                    raise ValueError("Unexpected command")
+            def fake_launcher(path):
+                path.write_bytes(setup_bytes)
+                return metadata(SETUP,setup_bytes)
+            import __main__ as this
+            with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO,"GITHUB_REF":"refs/heads/main","GITHUB_SHA":head}), \
+                    patch.object(this,"gh",fake_gh), patch.object(subprocess,"run",fake_cli), \
+                    patch.object(this,"stage_launcher",fake_launcher):
+                try:
+                    promote(tag,"0"*64)
+                except ValueError:
+                    require(not events and draft["draft"],"Incorrect digest altered the draft")
+                else:
+                    raise ValueError("Wrong digest accepted")
+                promote(tag,good)
+            require(events==["download",MANIFEST,SUMS,SETUP,"publish"],"Wrong order of release operations")
+            require(discover(draft,"0.2.8")["sha256"]==good,"Installed client could not discover fixture release")
+            require((hashlib.sha256(setup_bytes).hexdigest()+"  "+SETUP) in Path(SUMS).read_text(),"Installer missing from receipt")
+            print("PASS Simulated draft verification, attachment of tested installer, atomic publish and discovery; no network writes.")
+        finally:
+            os.chdir(original)
+
 if __name__=="__main__":
     mode, *params=sys.argv[1:]
     if mode=="test":
         test()
+        test_promotion()
     elif mode=="public":
         check_live(*params)
+    elif mode=="launcher":
+        stage_launcher(Path("checked-setup.exe"))
     elif mode=="promote":
         promote(*params)
     else:
