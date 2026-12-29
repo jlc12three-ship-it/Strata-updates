@@ -26,12 +26,12 @@ class Verify {
         foreach(string ext in new[]{"pak","utoc","ucas"})Write(Path.Combine(path,"Strata/Content/Paks/Game."+ext),"test");
         Write(Path.Combine(path,"Manifest_UFSFiles_Win64.txt"),"not for release");
     }
-    [STAThread] static int Main(string[] args){
-        if(args.Length>0){
+    [STAThread] static int Main(string[] editorArgs){
+        if(editorArgs.Length>0){
             string asset=Environment.GetEnvironmentVariable("STRATA_ASSET_FILE");
-            if(!args.Contains("-run=pythonscript")||!args.Contains("-AllowCommandletRendering")||
-                args.Any(a=>a.ToLowerInvariant().Contains("nullrhi"))||!File.Exists(asset)||
-                Directory.GetCurrentDirectory()!=Path.GetDirectoryName(args[0]))return 19;
+            if(!editorArgs.Contains("-run=pythonscript")||!editorArgs.Contains("-AllowCommandletRendering")||
+                editorArgs.Any(a=>a.ToLowerInvariant().Contains("nullrhi"))||!File.Exists(asset)||
+                Directory.GetCurrentDirectory()!=Path.GetDirectoryName(editorArgs[0]))return 19;
             File.WriteAllText(asset,"imported");return 0;
         }
         if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")return 1;
