@@ -17,3 +17,7 @@ Only the compiled `Strata-Windows-x64.zip` goes into a game release draft. Versi
 The job generates `latest.json` and `SHA256SUMS.txt` in the draft, compares the uploaded asset digests, then publishes the release. A separate Windows job verifies the public manifest, size and SHA-256 and inspects the downloaded package. Existing releases remain available. Game checks use the release marked latest, never the first entry in a list that can contain utilities.
 
 The manifest format is `strata.windows.1`. It records the numeric version, package filename, byte count, SHA-256 and fixed GitHub download URL. The first game release still needs verification against the installed launcher. SHA-256 is an integrity check. The release tools are unsigned development utilities.
+
+## Compiled launcher candidate
+
+The separate `launcher-tools-v1.0.0` prerelease contains the Windows Setup.exe and its test report. It uses the same stable game feed, does not modify the development installation, and keeps installed runtimes in `%LOCALAPPDATA%\\Oddworks\\Strata-Windows`. It verifies every downloaded runtime file, activates a new version after a successful Windows startup check, preserves the preceding version, and supports repair, rollback and offline play. The current version is a candidate until a real packaged Strata game is tested. The legacy launcher is not replaced automatically. Actual Unreal save location, prerequisites, gameplay and migration must be validated with a real game. The launcher is unsigned.
