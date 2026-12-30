@@ -1,7 +1,6 @@
 name: Strata CC0 photographic texture pack
 on:
-  push:
-    branches: [assets/photographic-4k]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

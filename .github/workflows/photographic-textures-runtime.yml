@@ -1,0 +1,32 @@
+name: Strata optimized 4K CC0 texture pack
+on:
+  push:
+    branches: [assets/photographic-4k]
+    paths: ['photographic/build/compact_textures.py','.github/workflows/photographic-textures-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Obtain original verified CC0 image pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download strata-textures-v1.0.0 --pattern Strata-Photographic-Textures-4K.zip --dir photographic/original
+          python3 -m pip install Pillow==11.3.0
+      - name: Convert to runtime PNG precision while retaining 4K resolution
+        run: python3 photographic/build/compact_textures.py
+      - name: Publish runtime texture-only prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd photographic/compact
+          sha256sum -c SHA256SUMS.txt
+          gh release create strata-textures-v1.0.1 Strata-Photographic-Textures-4K-Runtime.zip ASSET-SOURCES.json SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Strata | optimized CC0 4K concrete maps" --notes "Six CC0 4096 px runtime PNG maps and provenance. Source scans retained in v1.0.0. No game code or hub release."
